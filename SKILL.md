@@ -1,6 +1,8 @@
 ---
 name: qwen4-35b-a3b-strata-deploy
 description: Deploy Qwen4-35B-A3B (Heretic v2, UD-IQ4_XS) on Strata for RX 9070 XT 16GB — full measured workflow: download, verify, configure, launch, smoke-test (S0–S6), tune, and fix the two root causes. Use when running a 35B multimodal review model locally on a 16GB AMD card, or when debugging Strata vision, PLE, MEMLOCK, or MTP on gfx1201.
+license: MIT
+compatibility: Requires Ubuntu 24.04, ROCm and systemd; AMD RX 9070 XT 16GB (gfx1201); Strata >= 0.2.28; Qwen4-35B-A3B Heretic v2 UD-IQ4_XS model files
 ---
 
 # Qwen4-35B-A3B on Strata · RX 9070 XT 16GB 实测部署技能
