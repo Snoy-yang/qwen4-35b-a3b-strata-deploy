@@ -1,12 +1,12 @@
 # Qwen4-35B-A3B Strata Deploy · 千问4-35B-A3B Strata 部署技能
 
-> 把 32.9 GB 的多模态 MoE 塞进 16 GB RX 9070 XT，冷启首请求 Decode 92.5 tok/s、热机 101.6–104.2 tok/s——全程实测，不是估算。
+> 把 32.9 GB 的多模态 MoE 塞进 16 GB RX 9070 XT，冷启首请求 Decode 100.1 tok/s、热机 112.0–122.2 tok/s——全程实测，不是估算。
 >
-> Squeeze a 32.9 GB multimodal MoE onto a 16 GB RX 9070 XT: first-request decode 92.5 tok/s, hot decode 101.6–104.2 tok/s — measured end to end, not estimated.
+> Squeeze a 32.9 GB multimodal MoE onto a 16 GB RX 9070 XT: first-request decode 100.1 tok/s, hot decode 112.0–122.2 tok/s — measured end to end, not estimated.
 
-这是一个面向 **AMD RX 9070 XT 16 GB** 的开源部署技能：用 **Strata** 跑 **Qwen4-35B-A3B**（Heretic v2 无审查 UD-IQ4_XS），从下载、校验、配置、启服到 S0–S6 冒烟验收，一步不落——外加七轮调优与两个根因专章，告诉你每一步为什么这样写、踩过的坑长什么样。
+这是一个面向 **AMD RX 9070 XT 16 GB** 的开源部署技能：用 **Strata** 跑 **Qwen4-35B-A3B**（Heretic v2 无审查 UD-IQ4_XS），从下载、校验、配置、启服到 S0–S6 冒烟验收，一步不落——外加八轮调优与两个根因专章，告诉你每一步为什么这样写、踩过的坑长什么样。
 
-This is an open-source deployment skill for the **AMD RX 9070 XT 16 GB**: run **Qwen4-35B-A3B** (Heretic v2 uncensored UD-IQ4_XS) on **Strata**, from download and verification through configuration, launch, and the S0–S6 smoke suite — plus seven measured tuning rounds and two root-cause chapters explaining *why* each step is written this way and what the pitfalls actually look like.
+This is an open-source deployment skill for the **AMD RX 9070 XT 16 GB**: run **Qwen4-35B-A3B** (Heretic v2 uncensored UD-IQ4_XS) on **Strata**, from download and verification through configuration, launch, and the S0–S6 smoke suite — plus eight measured tuning rounds and two root-cause chapters explaining *why* each step is written this way and what the pitfalls actually look like.
 
 ## 速览 · At a Glance
 
@@ -15,11 +15,11 @@ This is an open-source deployment skill for the **AMD RX 9070 XT 16 GB**: run **
 | 显卡 · GPU | RX 9070 XT 16 GB（gfx1201） |
 | 模型 · Model | Qwen4-35B-A3B · Heretic v2 · UD-IQ4_XS（20.5 GB + 11.5 GB PLE）+ mmproj-BF16.gguf（约 903 MB） |
 | 引擎 · Engine | Strata 0.2.28（build 0.1.75.2），自编无 FP8 引擎（同源删 `STRATA_KV_FP8=1` 一行） |
-| 首请求 Decode · First-request decode | **92.5 tok/s**（TTFT 3.658 s、单镜总时 5.873 s、Prefill 2726.4 tok/s） |
-| 热机 Decode · Hot decode | **101.6–104.2 tok/s**（KV 命中时 TTFT 0.169 s） |
+| 首请求 Decode · First-request decode | **100.1 tok/s**（TTFT 3.646 s、单镜总时 5.782 s、Prefill 2724.2 tok/s） |
+| 热机 Decode · Hot decode | **112.0–122.2 tok/s** |
 | 131K 总汇 · 131K summary | 79,195 tok / 32.44 s、Prefill 3005.3 tok/s、合法 JSON 1/1 |
 | 冷启至 READY · Cold start to READY | 27.27 s |
-| 显存峰值 · VRAM peak | 15,641.7 / 16,304 MiB（余 662.3 MiB） |
+| 显存峰值 · VRAM peak | 15,660.3 / 16,304 MiB（余 643.7 MiB） |
 
 ## 适用边界 · Who This Is For
 
@@ -50,20 +50,20 @@ This is an open-source deployment skill for the **AMD RX 9070 XT 16 GB**: run **
    **Launch**: systemd user unit + `vram-switch.sh` time-sharing with ComfyUI, warmup-gated READY (§5).
 4. **验收**：S0–S6 七项硬标准，速度判定只取「READY 后首个真实请求」（§6）。
    **Accept**: the seven S0–S6 hard criteria, with speed judged only on the first real request after READY (§6).
-5. **调优与避坑**：七轮实测调优（§7）、FP8 宏根因（§8）、MEMLOCK 根因（§9）、十条避坑清单（§10）。
-   **Tune & avoid**: seven measured rounds (§7), the FP8-macro root cause (§8), the MEMLOCK root cause (§9), ten pitfalls (§10).
+5. **调优与避坑**：八轮实测调优（§7）、FP8 宏根因（§8）、MEMLOCK 根因（§9）、十条避坑清单（§10）。
+   **Tune & avoid**: eight measured rounds (§7), the FP8-macro root cause (§8), the MEMLOCK root cause (§9), ten pitfalls (§10).
 
 ## 关键数字 · The Numbers That Matter
 
 | 场景 · Scenario | 实测 · Measured |
 |---|---|
 | 冷启至 READY · Cold start to READY | 27.27 s |
-| 首个真实请求（6×960 新帧） · First real request | TTFT 3.658 s、单镜总时 5.873 s、Prefill 2726.4 tok/s、Decode 92.5 tok/s |
-| 热机（视觉缓存+新 KV） · Hot (vision cached, fresh KV) | Decode 101.6 tok/s、TTFT 2.484 s |
-| 热机（KV 命中） · Hot (KV hit) | Decode 103.9 tok/s、TTFT 0.169 s |
+| 首个真实请求（6×960 新帧） · First real request | TTFT 3.646 s、单镜总时 5.782 s、Prefill 2724.2 tok/s、Decode 100.1 tok/s |
+| 热机（视觉缓存+新 KV） · Hot (vision cached, fresh KV) | Decode 112.0 tok/s |
+| 热机（KV 命中） · Hot (KV hit) | Decode 122.2 tok/s |
 | S1 抓错整镜 · S1 defect shot, end to end | 9.12 s、Decode 104.2 tok/s |
 | 131K 总汇 · 131K summary | 79,195 tok / 32.44 s、Prefill 3005.3 tok/s、合法 JSON 1/1 |
-| 显存峰值 · VRAM peak | 15,641.7 / 16,304 MiB（余 662.3 MiB） |
+| 显存峰值 · VRAM peak | 15,660.3 / 16,304 MiB（余 643.7 MiB） |
 | 共存 · Coexistence | 审查进程 VmSwap 恒 0；共存服务 13/13 PID 不变、无 OOM |
 
 完整参数与基线见 SKILL.md §11。

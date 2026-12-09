@@ -7,15 +7,15 @@ compatibility: Requires Ubuntu 24.04, ROCm and systemd; AMD RX 9070 XT 16GB (gfx
 
 # Qwen4-35B-A3B on Strata · RX 9070 XT 16GB 实测部署技能
 
-> **一句话承诺：32.9 GB 的多模态 MoE，塞进 16 GB 显存，冷启首请求 Decode 92.5 tok/s、热机 101.6–104.2 tok/s。** 本技能不是「照着配就能跑」的菜谱，而是一份带证据的实测记录：每一步都写明它来自哪一轮实测、踩过什么坑、以及不照做会付出什么代价。照着走，你复现的是同一套数字；跳过验收，你复现的是同一批坑。
+> **一句话承诺：32.9 GB 的多模态 MoE，塞进 16 GB 显存，冷启首请求 Decode 100.1 tok/s、热机 112.0–122.2 tok/s。** 本技能不是「照着配就能跑」的菜谱，而是一份带证据的实测记录：每一步都写明它来自哪一轮实测、踩过什么坑、以及不照做会付出什么代价。照着走，你复现的是同一套数字；跳过验收，你复现的是同一批坑。
 >
-> **The promise in one line: a 32.9 GB multimodal MoE, squeezed onto 16 GB of VRAM, at 92.5 tok/s first-request decode and 101.6–104.2 tok/s hot.** This skill is not a "follow the steps and it runs" recipe — it is an evidence-backed field record: every step names which tuning round it came from, which pitfall it dodges, and what skipping it costs. Follow it and you reproduce the numbers; skip the gates and you reproduce the pitfalls.
+> **The promise in one line: a 32.9 GB multimodal MoE, squeezed onto 16 GB of VRAM, at 100.1 tok/s first-request decode and 112.0–122.2 tok/s hot.** This skill is not a "follow the steps and it runs" recipe — it is an evidence-backed field record: every step names which tuning round it came from, which pitfall it dodges, and what skipping it costs. Follow it and you reproduce the numbers; skip the gates and you reproduce the pitfalls.
 
 ## 总览 · Overview（先读这 60 秒，再决定怎么用）
 
-**中文** — 全流程分四段走：**① §2–§5 把服务立起来**（下载 → 校验 → Strata 配置 → systemd 启服）；**② §6 用 S0–S6 七项硬标准验收**（全部 PASS 才算部署完成，任何一项不过都先别调参）；**③ §7–§9 讲调优与根因**（七轮实测、FP8 宏缺陷、MEMLOCK 钳死——这是本技能最值钱的三章，读完再动手改配置）；**④ §10–§12 收尾**（十条避坑清单、最终生产档全表、24 GB 卡的边界对照）。**进度条**：§2–§5 立起来 → §6 验收通过 → §7–§9 理解为什么 → §11 签收生产档。
+**中文** — 全流程分四段走：**① §2–§5 把服务立起来**（下载 → 校验 → Strata 配置 → systemd 启服）；**② §6 用 S0–S6 七项硬标准验收**（全部 PASS 才算部署完成，任何一项不过都先别调参）；**③ §7–§9 讲调优与根因**（八轮实测、FP8 宏缺陷、MEMLOCK 钳死——这是本技能最值钱的三章，读完再动手改配置）；**④ §10–§12 收尾**（十条避坑清单、最终生产档全表、24 GB 卡的边界对照）。**进度条**：§2–§5 立起来 → §6 验收通过 → §7–§9 理解为什么 → §11 签收生产档。
 
-**English** — The workflow runs in four acts: **① §2–§5 stand the service up** (download → verify → Strata config → systemd launch); **② §6 gates it with the seven S0–S6 hard criteria** (all PASS means deployed; any failure means fix first, tune later); **③ §7–§9 explain tuning and root causes** (seven measured rounds, the FP8-macro defect, the MEMLOCK clamp — the three most valuable chapters; read them before touching the config); **④ §10–§12 close out** (ten pitfalls, the final production profile, and the 24 GB boundary). **Progress**: §2–§5 up → §6 green → §7–§9 understood → §11 signed off.
+**English** — The workflow runs in four acts: **① §2–§5 stand the service up** (download → verify → Strata config → systemd launch); **② §6 gates it with the seven S0–S6 hard criteria** (all PASS means deployed; any failure means fix first, tune later); **③ §7–§9 explain tuning and root causes** (eight measured rounds, the FP8-macro defect, the MEMLOCK clamp — the three most valuable chapters; read them before touching the config); **④ §10–§12 close out** (ten pitfalls, the final production profile, and the 24 GB boundary). **Progress**: §2–§5 up → §6 green → §7–§9 understood → §11 signed off.
 
 **参考机 · Reference machine**：RX 9070 XT 16 GB（gfx1201）/ 62 GiB 内存（启服前置门槛：MemAvailable ≥ 35000 MiB、SwapUsed == 0）/ Ubuntu 24.04 / Strata 0.2.28 / Qwen4-35B-A3B Heretic v2 UD-IQ4_XS。**本文所有未标注来源的数字均为该机实测**；标注「他人数据」的均为第三方结果，口径不同，不可直接横比。
 
@@ -89,7 +89,7 @@ Known prebuilt defect: the stock 0.2.28 prebuilt carries the `STRATA_KV_FP8` mac
   "args": [
     "--pack", "$MODEL_DIR/prepared/pack-UD-IQ4_XS",
     "--native", "$MODEL_DIR/prepared/pack-UD-IQ4_XS",
-    "--spec", "2",
+    "--spec", "4",
     "--prefill", "2048",
     "--kv", "int8",
     "--expert-cache", "auto",
@@ -109,7 +109,7 @@ Known prebuilt defect: the stock 0.2.28 prebuilt carries the `STRATA_KV_FP8` mac
 
 - `model_name` 必须逐字对齐引擎期望：本机锁定 `qwen4-35b-a3b-ud-iq4_xs`。一旦对不上，引擎会静默丢掉 `--vision`——既不报错，服务也正常起，只是彻底瞎掉；名字里也严禁出现 Heretic 字样。启服后务必调 `/v1/models` 核验 `input_modalities` 含 `"image"`。
 - `--ple-io ram`：把 11.5 GB 的 PLE 分片留在系统内存而不进显存（实测加载 160,003,584 行 PLE 表约 7–8 s）；配合 §9 的锁页配置，确保它稳稳驻留物理内存。
-- MTP 投机口径：Strata 中 `--spec 2` 表示「验证窗口宽度 T = 1 目标 + (T−1) 草稿」，也就是草稿深度 1；原生 IQ 包直接拒收 `--spec 1`（实测报错 `needs --native SHARD1, --spec T (T >= 2) and --prefill CHUNK`）。草稿层采用官方 `tools/mtp_pack.py` 重打包的 `iq4_nl` 版（显存由 929 压到 533 MiB，见 §7 第五轮）。
+- MTP 投机口径：Strata 中 `--spec 2` 表示「验证窗口宽度 T = 1 目标 + (T−1) 草稿」，也就是草稿深度 1；原生 IQ 包直接拒收 `--spec 1`（实测报错 `needs --native SHARD1, --spec T (T >= 2) and --prefill CHUNK`）。草稿层采用官方 `tools/mtp_pack.py` 重打包的 `iq4_nl` 版（第五轮首打包：显存由 929 压到 533 MiB，见 §7 第五轮）；现行生产档已换第八轮的新版 MTP 重打包 `mtp-rt-iq4_nl-1207`、配 `--spec 4`（见 §7 第八轮）。
 - 上下文严格分档：逐镜审查开 `--max-context 32768`；全片总汇另用 `-c 131072` 的纯文本配置跑（实测 79,195 tok 总汇 32.44 s、合法 JSON）。别图省事拿一个 128K 常驻通吃——KV 会直接跟专家槽位抢显存。
 - `--kv int8`：生产档使用 int8 KV；请同时记住它就是触发 §8 FP8 宏缺陷的前提（`--kv int8` + 宏开 ≈ 慢 25% 量级）。
 - GPU 视觉必须三键齐改：`vision.exe` 指向 `strata-vision-hip`、`vision.gpu: true`，并加 `vision.cpu_exe` 指回 CPU 版作回退。少改任何一键都会静默退回 CPU（依据引擎包 `BUILD.json`：`"vision": "gpu", "vision_cpu": "strata-vision", "vision_gpu": "strata-vision-hip"`）。启动日志必须出现 `strata-vision: own tower (qwen3vl_merger, 27 layers, width 1152) loaded in 0.5 s, on the GPU` 才算真正上卡。
@@ -118,7 +118,7 @@ Known prebuilt defect: the stock 0.2.28 prebuilt carries the `STRATA_KV_FP8` mac
 
 - `model_name` must match the engine's expectation byte-for-byte: locked to `qwen4-35b-a3b-ud-iq4_xs` here. On mismatch the engine silently drops `--vision` — no error, healthy server, completely blind; the name must also never contain "Heretic". Always confirm `input_modalities` includes `"image"` via `/v1/models` after launch.
 - `--ple-io ram`: keeps the 11.5 GB PLE shard out of VRAM and loads it from system RAM (measured: 160,003,584 rows loaded in ~7–8 s); pair with the §9 page-locking so it stays pinned in physical memory.
-- MTP speculation semantics: `--spec 2` means "verification window width T = 1 target + (T−1) drafts", i.e. draft depth 1; native IQ packs reject `--spec 1` outright (measured error: `needs --native SHARD1, --spec T (T >= 2) and --prefill CHUNK`). The draft layer uses the official `tools/mtp_pack.py` repack in `iq4_nl` (VRAM 929 → 533 MiB, Round 5 in §7).
+- MTP speculation semantics: `--spec 2` means "verification window width T = 1 target + (T−1) drafts", i.e. draft depth 1; native IQ packs reject `--spec 1` outright (measured error: `needs --native SHARD1, --spec T (T >= 2) and --prefill CHUNK`). The draft layer uses the official `tools/mtp_pack.py` repack in `iq4_nl` (first packed in Round 5: VRAM 929 → 533 MiB, see Round 5 in §7); the current production profile runs the Round 8 repack from the new MTP weights, `mtp-rt-iq4_nl-1207`, at `--spec 4` (see Round 8 in §7).
 - Split your context tiers: run `--max-context 32768` for per-shot review, and a separate text-only `-c 131072` profile for whole-film summaries (measured: 79,195 tokens in 32.44 s, valid JSON). Never serve everything from one resident 128K profile — KV will fight expert slots for VRAM.
 - `--kv int8`: the production profile uses int8 KV; keep in mind this is the exact trigger for the §8 FP8-macro defect (`--kv int8` + macro on ≈ 25% slower).
 - GPU vision requires all three keys: `vision.exe` → `strata-vision-hip`, `vision.gpu: true`, plus `vision.cpu_exe` pointing back to the CPU binary as fallback. Miss any one and it silently stays on CPU (per `BUILD.json`: `"vision": "gpu", "vision_cpu": "strata-vision", "vision_gpu": "strata-vision-hip"`). Confirm the startup log prints `strata-vision: own tower (qwen3vl_merger, 27 layers, width 1152) loaded in 0.5 s, on the GPU`.
@@ -181,11 +181,11 @@ GPU handoff is driven by `vram-switch.sh` (182 lines) in both directions:
 | S5 共存 Coexistence | 20 镜压测 + 30 s 采样。现行口径三条：① 审查进程树 VmSwap==0；② 无抖动（PSI full avg60 < 0.50、vmstat si 持续 0）；③ MemAvailable ≥ 10240 MiB 且共存服务 PID 不变、无 OOMKilled · 20-shot soak, 30 s sampling. Current 3 criteria: ① review process tree VmSwap == 0; ② no thrashing (PSI full avg60 < 0.50, vmstat si sustained 0); ③ MemAvailable ≥ 10240 MiB, co-resident PIDs unchanged, no OOMKilled | ① PASS（37/37 采样全 0）③ PASS（最低 MemAvailable 17383 MiB、13/13 PID 不变）② PSI 达标（max avg60 = 0.13）但 vmstat si 在 1076 s 中有 22 s 偶发 4–80 KiB/s，按字面判未过（归因于后台容器冷页定时唤醒，非抖动）。原口径「全机 SwapUsed==0」已作废（见 §10） |
 | S6 测速 Speed | 首请求：Decode ≥ 90、Prefill ≥ 1500 tok/s、TTFT ≤ 6.0 s、单镜 ≤ 15.0 s；另：131072 上下文跑 150 镜总汇（75K–90K tok）1/1 合法 JSON · First request: decode ≥ 90, prefill ≥ 1500 tok/s, TTFT ≤ 6.0 s, per-shot ≤ 15.0 s; plus one 131072-context 150-shot summary (75K–90K tok), 1/1 valid JSON | 首轮：冷帧 TTFT 59.78 s / 单镜 62.47 s（CPU 视觉编码约 57.2 s 是元凶）、热机 Decode 93.8–95.7；131K 总汇 79,195 tok、32.95 s、Prefill 3018.5、JSON 合法 1/1；最终生产档见 §11 |
 
-## 7. 七轮实测调优全记录 · The Seven Measure Tuning Rounds
+## 7. 八轮实测调优全记录 · The Eight Measure Tuning Rounds
 
-**中文** — 七轮调优不是「试出来的参数表」，而是一条有因果链的排查史：每一轮只改一个变量、只认一个数字，改错了就回滚。下面按轮次浓缩，完整日志见部署运维目录。
+**中文** — 八轮调优不是「试出来的参数表」，而是一条有因果链的排查史：每一轮只改一个变量、只认一个数字，改错了就回滚。下面按轮次浓缩，完整日志见部署运维目录。
 
-**English** — The seven rounds are not a "parameter table we tried" but a causal investigation: one variable per round, one number per verdict, roll back on regression. Condensed below by round; full logs live in the deployment ops directory.
+**English** — The eight rounds are not a "parameter table we tried" but a causal investigation: one variable per round, one number per verdict, roll back on regression. Condensed below by round; full logs live in the deployment ops directory.
 
 ### 第一轮 · Round 1 — 部署与基线（预构建引擎 + CPU 视觉）
 
@@ -249,6 +249,22 @@ GPU handoff is driven by `vram-switch.sh` (182 lines) in both directions:
 **中文** — 见 §8 专章。决定性 A/B（唯一变量 = 引擎构建，其余与第六轮逐项一致）：TTFT 3.658 s、单镜 5.873 s、Prefill 2726.4、**Decode 92.5**，四项全过；热机 Decode 101.6–104.2；专家命中率 86.7%（与第六轮 87.2% 基本未变）——**提速纯由消除寄存器溢出税而来**。胜出配置保留为生产档，验收门（Gate 2）签收。
 
 **English** — See §8. The decisive A/B (only variable = engine build; everything else identical to Round 6): TTFT 3.658 s, total 5.873 s, prefill 2726.4, **decode 92.5** — all four pass; hot decode 101.6–104.2; expert hit rate 86.7% (unchanged from Round 6's 87.2%) — **the gain came purely from removing the register-spill tax**. The winning profile was kept as production and the acceptance gate (Gate 2) was signed off.
+
+### 第八轮 · Round 8 — 新版 MTP 草稿换装（判龄、重打包与 spec 2/3/4 A/B，定格）
+
+**中文** — 第七轮定档之后，官方又更新了 MTP 草稿权重（revision `e45bb952`、`c93e56b8`）。先判龄：把现行生产草稿的张量逐一做哈希比对，4/4 命中旧 revision——**在用的还是旧版 MTP**；同时核实两次更新的 MTP 分片字节逐一相同（第二次提交只改了 README），新版内容即 `e45bb952` 那一版。换装：从新版范围拉取 31 个张量（约 1.717 GB），按第五轮同一套流程重打包为 `mtp-rt-iq4_nl-1207`（experts 452,984,832 B，较 Q8_0 中间档省 384 MiB；量化 rel_rms_err_first8 = 0.08032，第五轮同法 0.08060，口径一致）。A/B 之前先用旧草稿 spec 2 本场复测基线（首请求 Decode 90.7，对第七轮签收 92.5 漂移 −1.9%），再对新草稿只改 `--spec` 一个变量逐档实测（S6 口径：READY 后首个真实请求）：
+
+| 配置 Config | 首请求 Decode First-request decode (tok/s) |
+|---|---|
+| 旧草稿 spec 2（第七轮签收）Old draft, spec 2 (Round 7 sign-off) | 92.5 |
+| 旧草稿 spec 2（本场复测）Old draft, spec 2 (same-session recheck) | 90.7 |
+| 新草稿 spec 2 · New draft, spec 2 | 93.5 |
+| 新草稿 spec 3 · New draft, spec 3 | 98.3 |
+| **新草稿 spec 4（定格）· New draft, spec 4 (locked)** | **100.1** |
+
+**中文** — 结论与上游口径一致：新版 MTP 的收益主要落在草稿位 2–3——spec 2 仅 +1.1%，把验证窗口拉到 spec 4 才放大到 **+8.2%**（相对第七轮签收基线）。定格档（新草稿 + spec 4）全量数字：TTFT 3.646 s、单镜总时 5.782 s、Prefill 2724.2、首请求 Decode 100.1、热机 Decode 112.0（FreshKV）/ 122.2（WarmKV）、显存峰值 15,660.3 MiB（较旧档 +18.6 MiB）。补验：spec 4 下 S0 PASS、S1 PASS、JSON 五键齐全。新草稿 + spec 4 定格为生产档（即现行 §11），旧草稿保留未动、可随时回滚。
+
+**English** — After Round 7 signed off, Qwen officially updated the MTP draft weights (revisions `e45bb952` and `c93e56b8`). Age check first: hashing the production draft's tensors one by one gave 4/4 matches against the old revision — **the draft in production was still the old MTP**; the two updates' MTP shards were also verified byte-identical (the second commit changed only the README), so the new content is the `e45bb952` version. The swap: range-fetched 31 tensors (~1.717 GB) from the new revision and repacked them with the exact Round 5 pipeline into `mtp-rt-iq4_nl-1207` (experts 452,984,832 B, 384 MiB smaller than the Q8_0 intermediate; quantization rel_rms_err_first8 = 0.08032 vs 0.08060 for the same method in Round 5). Before the A/B, the old draft at spec 2 was re-measured in-session as the baseline (first-request decode 90.7, −1.9% drift vs the Round 7 sign-off of 92.5); the new draft was then measured changing only `--spec`, one tier at a time (S6 basis: first real request after READY) — see the table above. The conclusion matches the upstream account: the new MTP's gains sit mainly at draft positions 2–3 — spec 2 yields only +1.1%, and widening the verification window to spec 4 grows it to **+8.2%** against the signed-off baseline. The locked profile (new draft + spec 4) in full: TTFT 3.646 s, per-shot total 5.782 s, prefill 2724.2, first-request decode 100.1, hot decode 112.0 (FreshKV) / 122.2 (WarmKV), VRAM peak 15,660.3 MiB (+18.6 MiB over the old profile). Spot checks at spec 4: S0 PASS, S1 PASS, all five JSON keys present. The new draft + spec 4 is locked as production (the current §11); the old draft is kept untouched for rollback.
 
 ---
 
@@ -374,12 +390,12 @@ Pinning 10.73 GiB drops sampled `MemAvailable` from ~19.5 GiB to 10.6–11.7 GiB
 6. **dummy 预热救不了每镜新帧** — 启服预热只把「视觉塔加载 + 首图编码」挪到 READY 之前；每镜的新帧编码是逐镜计算（CPU 模式约 57.6 s/镜），预热消不掉。真解法是视觉上 GPU（§7 第四轮）。/ Dummy warmup cannot save per-shot fresh frames: launch warmup only moves "vision tower load + first-image encode" before READY; each shot's fresh frames are encoded per shot (~57.6 s/shot on CPU) and warmup cannot erase that. The real fix is GPU vision (Round 4 in §7).
 7. **`model_name` 对不上静默丢视觉** — 见 §4 要点 1。症状是服务一切正常、就是不认图；验法是回读 `/v1/models` 的 `input_modalities`。/ A `model_name` mismatch silently drops vision (§4 point 1): the service looks completely healthy and simply cannot see images; verify via `input_modalities` on `/v1/models`.
 8. **视觉三键少一键静默留 CPU** — 见 §4 要点 6。验法是启动日志必须出现 `on the GPU`。/ Missing any of the three vision keys silently stays on CPU (§4 point 6); the startup log must print `on the GPU`.
-9. **`--spec` 语义别猜** — `--spec T` 是验证窗口宽度（T≥2），不是「草稿深度 T」；`--spec 1` 会被原生 IQ 包直接拒收。生产 `--spec 2` = 草稿深度 1。/ Don't guess `--spec` semantics: `--spec T` is verification window width (T≥2), not "draft depth T"; `--spec 1` is rejected outright by native IQ packs. Production `--spec 2` = draft depth 1.
+9. **`--spec` 语义别猜** — `--spec T` 是验证窗口宽度（T≥2），不是「草稿深度 T」；`--spec 1` 会被原生 IQ 包直接拒收。生产 `--spec 4` = 草稿深度 3。/ Don't guess `--spec` semantics: `--spec T` is verification window width (T≥2), not "draft depth T"; `--spec 1` is rejected outright by native IQ packs. Production `--spec 4` = draft depth 3.
 10. **启服前先清 Swap 并复检** — 启服门槛 `SwapUsed==0`；清完别急着起：残留页缓存会让 `SwapUsed` 回弹（实测清完立刻回弹 33 MiB），先 `sync + drop_caches=3` 再 `swapoff/swapon`，稳态 5 s 复检为 0 才启服。/ Clear swap before launch and re-verify: the launch gate is `SwapUsed==0`, and leftover page cache can cause an immediate rebound (measured 33 MiB right after clearing) — run `sync + drop_caches=3`, then `swapoff/swapon`, and require a 5 s steady-state recheck at 0 before starting.
 
 ## 11. 最终生产档参数全表与实测性能 · Final Production Profile & Measured Performance
 
-**中文** — 走完七轮调优与两大根因修复，最终签收的生产档配置与实测基线汇总如下：
+**中文** — 走完八轮调优与两大根因修复，最终签收的生产档配置与实测基线汇总如下：
 
 | 类别 Category | 生产档 Production value |
 |---|---|
@@ -388,7 +404,7 @@ Pinning 10.73 GiB drops sampled `MemAvailable` from ~19.5 GiB to 10.6–11.7 GiB
 | KV | `--kv int8` |
 | PLE | `--ple-io ram` + 真锁页（§9 三件套：系统级 drop-in + prlimit + 单元 LimitMEMLOCK=infinity) |
 | 专家缓存 Expert cache | `--expert-cache auto`、`--vram-reserve-mib 704`（实测专家槽 6002、9.52 GiB） |
-| MTP | mtp-rt-iq4_nl（533 MiB)、`--spec 2`（草稿深度 1） |
+| MTP | mtp-rt-iq4_nl-1207（experts 452,984,832 B)、`--spec 4`（草稿深度 3） |
 | 视觉 Vision | GPU：strata-vision-hip + gpu: true + cpu_exe 回退，max_tokens 1024 |
 | 上下文 Context | 逐镜 32768；总汇另档 131072 |
 | 服务 Service | 用户级单元，disabled（手动启停）、Restart=no、MemorySwapMax=0、MemoryLow=34G，绑 127.0.0.1:18088，parallel 1 |
@@ -399,18 +415,18 @@ Pinning 10.73 GiB drops sampled `MemAvailable` from ~19.5 GiB to 10.6–11.7 GiB
 | 场景 Scenario | 实测 Measure |
 |---|---|
 | 冷启至 READY Cold start to READY | 27.27 s |
-| 首个真实请求（6×960 新帧）First real request | TTFT 3.658 s、单镜总时 5.873 s、Prefill 2726.4 tok/s、Decode 92.5 tok/s |
-| 热机（视觉缓存+新 KV) Hot (vision cached, fresh KV) | Decode 101.6 tok/s、TTFT 2.484 s |
-| 热机（KV 命中）Hot (KV hit) | Decode 103.9 tok/s、TTFT 0.169 s |
+| 首个真实请求（6×960 新帧）First real request | TTFT 3.646 s、单镜总时 5.782 s、Prefill 2724.2 tok/s、Decode 100.1 tok/s |
+| 热机（视觉缓存+新 KV) Hot (vision cached, fresh KV) | Decode 112.0 tok/s |
+| 热机（KV 命中）Hot (KV hit) | Decode 122.2 tok/s |
 | S1 抓错整镜 S1 defect shot, end to end | 9.12 s、Decode 104.2 tok/s |
 | 131K 总汇 131K summary | 79,195 tok / 32.44 s、Prefill 3005.3 tok/s、合法 JSON 1/1 |
-| 显存峰值 VRAM peak | 15,641.7 / 16,304 MiB（余 662.3 MiB） |
+| 显存峰值 VRAM peak | 15,660.3 / 16,304 MiB（余 643.7 MiB） |
 | 共存 Coexistence | 审查进程 VmSwap 恒 0；共存服务 13/13 PID 不变、无 OOM |
 
-**English** — After seven tuning rounds and both root-cause fixes, the signed-off production profile is summarized above: same-source no-FP8 engine (commit `ecd2427a19c2`, one line removed) in its own directory; Heretic v2 UD-IQ4_XS + BF16 mmproj, SHA 3/3; int8 KV; PLE on RAM with true page-locking; `--expert-cache auto` with 704 MiB reserve; `iq4_nl` draft (533 MiB) at `--spec 2`; GPU vision with CPU fallback; 32768 context per shot and a separate 131072 tier for summaries; a disabled user unit (`Restart=no`, `MemorySwapMax=0`, `MemoryLow=34G`) on `127.0.0.1:18088`, single concurrency; `vram-switch.sh` with warmup-gated READY. Measured performance: first request 3.658 s TTFT / 5.873 s per shot / 92.5 tok/s decode; hot decode 101.6–104.2 tok/s; 131K summary 79,195 tok in 32.44 s.
+**English** — After eight tuning rounds and both root-cause fixes, the signed-off production profile is summarized above: same-source no-FP8 engine (commit `ecd2427a19c2`, one line removed) in its own directory; Heretic v2 UD-IQ4_XS + BF16 mmproj, SHA 3/3; int8 KV; PLE on RAM with true page-locking; `--expert-cache auto` with 704 MiB reserve; `mtp-rt-iq4_nl-1207` draft (experts 452,984,832 B) at `--spec 4`; GPU vision with CPU fallback; 32768 context per shot and a separate 131072 tier for summaries; a disabled user unit (`Restart=no`, `MemorySwapMax=0`, `MemoryLow=34G`) on `127.0.0.1:18088`, single concurrency; `vram-switch.sh` with warmup-gated READY. Measured performance: first request 3.646 s TTFT / 5.782 s per shot / 100.1 tok/s decode; hot decode 112.0–122.2 tok/s; 131K summary 79,195 tok in 32.44 s.
 
 ## 12. 与 24 GB 卡的边界 · The 24 GB boundary (7900 XTX)
 
-**中文** — 不要拿 24 GB 卡的数字给 16 GB 卡定目标。社区实测（他人数据：博主「玩客笔记」，RX 7900 XTX 24 GB、同款 UD-IQ4_XS、Strata）：Decode 114.8 → 145.9（关 FP8 宏，+27.1%）→ **173.2 tok/s**（再把显存预留 1664→1024 MiB，让全部 10240 个专家槽位全驻留）。第二步在 16 GB 卡上**物理上做不到**：专家全驻留 alone 占 16.25 GiB，超过整卡 16,304 MiB；本机实测专家槽只能到约 6002/10240，首请求命中率 87% 上下是 16 GB 的结构性常态。另一份社区数据（他人数据：9070 XT、Windows、UD-IQ4_XS 长会话配方，含 `--kv-resident 20480` 与一串 `STRATA_*` 环境变量）报 Decode 均值 116.3 tok/s——那是热机长会话均值，与本机「冷启首请求」口径不可直接比，且其中 `--kv-resident` 已在本机短上下文实测为负优化（§10 第 1 条）。16 GB 卡的正确预期就是 §11 那张表：首请求 92.5、热机破百；要再往上，只能换 24 GB 卡或等引擎侧改进冷态专家预取。
+**中文** — 不要拿 24 GB 卡的数字给 16 GB 卡定目标。社区实测（他人数据：博主「玩客笔记」，RX 7900 XTX 24 GB、同款 UD-IQ4_XS、Strata）：Decode 114.8 → 145.9（关 FP8 宏，+27.1%）→ **173.2 tok/s**（再把显存预留 1664→1024 MiB，让全部 10240 个专家槽位全驻留）。第二步在 16 GB 卡上**物理上做不到**：专家全驻留 alone 占 16.25 GiB，超过整卡 16,304 MiB；本机实测专家槽只能到约 6002/10240，首请求命中率 87% 上下是 16 GB 的结构性常态。另一份社区数据（他人数据：9070 XT、Windows、UD-IQ4_XS 长会话配方，含 `--kv-resident 20480` 与一串 `STRATA_*` 环境变量）报 Decode 均值 116.3 tok/s——那是热机长会话均值，与本机「冷启首请求」口径不可直接比，且其中 `--kv-resident` 已在本机短上下文实测为负优化（§10 第 1 条）。16 GB 卡的正确预期就是 §11 那张表：首请求 100.1、热机 112.0–122.2；要再往上，只能换 24 GB 卡或等引擎侧改进冷态专家预取。
 
-**English** — Don't set 16 GB targets from 24 GB numbers. Community measurements (third-party data: creator "玩客笔记", RX 7900 XTX 24 GB, same UD-IQ4_XS, Strata): decode 114.8 → 145.9 (FP8 macro off, +27.1%) → **173.2 tok/s** (then reserve 1664→1024 MiB, letting all 10240 expert slots stay resident). Step two is **physically impossible** on a 16 GB card: full expert residency alone takes 16.25 GiB — more than the whole 16,304 MiB card; this machine tops out around 6002/10240 slots, and a ~87% first-request hit rate is structural on 16 GB. Another community data point (third-party: 9070 XT, Windows, UD-IQ4_XS long-session recipe with `--kv-resident 20480` and a string of `STRATA_*` env vars) reports 116.3 tok/s average decode — a hot long-session average, not comparable to this skill's cold first-request basis, and its `--kv-resident` ingredient measured as a regression at short context here (§10 item 1). The right expectation for a 16 GB card is the §11 table: 92.5 on the first request, over 100 hot; going beyond that means a 24 GB card, or waiting for engine-side cold-expert prefetch improvements.
+**English** — Don't set 16 GB targets from 24 GB numbers. Community measurements (third-party data: creator "玩客笔记", RX 7900 XTX 24 GB, same UD-IQ4_XS, Strata): decode 114.8 → 145.9 (FP8 macro off, +27.1%) → **173.2 tok/s** (then reserve 1664→1024 MiB, letting all 10240 expert slots stay resident). Step two is **physically impossible** on a 16 GB card: full expert residency alone takes 16.25 GiB — more than the whole 16,304 MiB card; this machine tops out around 6002/10240 slots, and a ~87% first-request hit rate is structural on 16 GB. Another community data point (third-party: 9070 XT, Windows, UD-IQ4_XS long-session recipe with `--kv-resident 20480` and a string of `STRATA_*` env vars) reports 116.3 tok/s average decode — a hot long-session average, not comparable to this skill's cold first-request basis, and its `--kv-resident` ingredient measured as a regression at short context here (§10 item 1). The right expectation for a 16 GB card is the §11 table: 100.1 on the first request, 112.0–122.2 hot; going beyond that means a 24 GB card, or waiting for engine-side cold-expert prefetch improvements.
